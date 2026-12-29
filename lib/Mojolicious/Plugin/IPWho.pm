@@ -72,6 +72,7 @@ sub register {
   %$self = (
     key          => $key,
     ua           => $ua,
+    timeout      => $timeout,
     cache_ttl    => $cache_ttl,
     max_entries  => $max_entries,
     client_ip    => $conf->{client_ip},
@@ -155,8 +156,10 @@ sub _rule {
 sub _dispatch {
   my ($self, $next, $c) = @_;
 
-  # An application mounted inside one that already looked the visitor up.
-  return $self->_proceed($next, $c) if $c->stash->{'ipwho.info'};
+  # An application mounted inside one that already has an answer. One that was
+  # skipped or failed is not reused: this application's rules need their own.
+  my $outer = $c->stash->{'ipwho.info'};
+  return $self->_proceed($next, $c) if $outer && !defined $outer->{error};
 
   my $found = $self->_resolve($c);
   unless (blessed $found) {
@@ -289,11 +292,18 @@ sub _find {
 
   my $promise = Mojo::Promise->new;
   $self->{waiting}{$id} = $promise;
+  my ($timer, $finished);
   my $finish = sub {
-    my $done = shift;
+    my ($done, $why) = @_;
+    return if $finished++;
+    Mojo::IOLoop->remove($timer) if $timer;
     delete $self->{waiting}{$id};
-    $promise->resolve($self->_settle($done, $id, $known));
+    $promise->resolve($self->_settle($done, $id, $known, $why));
   };
+
+  # Through an HTTPS proxy, Mojo::UserAgent starts a new request timer after
+  # CONNECT, so the limit on the whole call is kept here.
+  $timer = Mojo::IOLoop->timer($self->{timeout} => sub { $finish->(undef, 'Request timeout') });
   $finish->(undef) unless eval {
     $ua->start($tx => sub { $finish->($_[1]) });
     1;
@@ -304,12 +314,12 @@ sub _find {
 # Turns a finished request into information, caches it, and reports a failure.
 # Never dies: visitors are waiting on it.
 sub _settle {
-  my ($self, $tx, $id, $known) = @_;
+  my ($self, $tx, $id, $known, $why) = @_;
 
   my ($result, $ttl, $answered, $failure);
   unless (
     eval {
-      ($result, $ttl, $answered, $failure) = $self->_read($tx);
+      ($result, $ttl, $answered, $failure) = $self->_read($tx, $why);
       1;
     }
     )
@@ -328,13 +338,13 @@ sub _settle {
 
 # Returns (information, seconds to keep it, whether it is an answer, failure).
 sub _read {
-  my ($self, $tx) = @_;
+  my ($self, $tx, $why) = @_;
   my $failed = sub {
     my ($code, $ttl, $status) = @_;
     return (_info(undef, undef, $code), $ttl, 0, [$code, $status]);
   };
 
-  my $error  = $tx ? $tx->error : {message => 'not sent'};
+  my $error  = $tx ? $tx->error : {message => $why // 'not sent'};
   my $status = $tx ? $tx->res->code : undef;
   if (!$status || ($error && !$error->{code})) {
     my $message = $error ? $error->{message} : '';

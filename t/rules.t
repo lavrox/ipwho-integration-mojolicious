@@ -79,6 +79,25 @@ subtest 'a mounted application with the plugin and its own rules' => sub {
   }
 };
 
+subtest 'a mounted rule looks up for itself when the outer application got no answer' => sub {
+  my %outer = (
+    'skipped'    => [fake_api(), skip => sub {1}],
+    'failed'     => [broken()],
+    'no address' => [fake_api(), client_ip => sub {undef}]
+  );
+  for my $why (sort keys %outer) {
+    my ($outer_api, %options) = @{$outer{$why}};
+    my $mounted = app_with(fake_api(), block => ['DE']);
+    $mounted->routes->get('/page' => \&secret);
+    my $app = app_with($outer_api, %options);
+    $app->routes->any('/sub')->partial(1)->to(app => $mounted);
+    my $t = Test::Mojo->new($app);
+
+    # A new visitor to the mounted application, then one it has cached.
+    $t->get_ok('/sub/page' => \%FROM)->status_is(403, "$why, visit $_")->content_unlike(qr/secret content/) for 1, 2;
+  }
+};
+
 subtest 'an unknown country is let through, unless unknown is "block"' => sub {
   guarded(broken(), block => ['DE'])->get_ok('/page' => \%FROM)->status_is(200);
   guarded(broken(), allow => ['AU'])->get_ok('/page' => \%FROM)->status_is(200);

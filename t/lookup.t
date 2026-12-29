@@ -275,6 +275,25 @@ subtest 'a connection that fails, and an API that is too slow' => sub {
   is scalar @{$slow->{calls}}, Mojo::IOLoop::Client->can_nnr ? 2 : 1;
 };
 
+subtest 'the time limit covers the whole call, even if the user agent starts its timer again' => sub {
+  my $slow = fake_api(
+    reply => sub {
+      my $c = shift->render_later;
+      Mojo::IOLoop->timer(0.8 => sub { $c->render(data => germany, format => 'json') });
+    }
+  );
+  my @reported;
+  my $t = Test::Mojo->new(app_with($slow, timeout => 0.3, on_error => sub { push @reported, $_[0]{code} }));
+
+  # As through an HTTPS proxy, where a new request timer starts after CONNECT.
+  $slow->{ua}->on(start => sub { $_[0]->request_timeout(30)->inactivity_timeout(30) });
+  my $start = time;
+  is seen($t, '91.0.0.1')->{error}, 'timeout';
+  cmp_ok time - $start, '<', 0.7;
+  Mojo::Promise->timer(1)->wait;
+  is_deeply \@reported, ['timeout'], 'the late answer is ignored';
+};
+
 subtest 'only so many lookups are in flight at once' => sub {
   no warnings 'once';
   local $Mojolicious::Plugin::IPWho::MAX_IN_FLIGHT = 1;

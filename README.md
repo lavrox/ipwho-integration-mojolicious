@@ -4,6 +4,8 @@ IP geolocation plugin for [Mojolicious](https://mojolicious.org), using the [IPW
 
 Perl 5.26 or later and Mojolicious 9.56 or later (CI tests Perl 5.26 with Mojolicious 9.56, and Perl 5.42 with the current Mojolicious). Beyond Mojolicious it needs `IO::Socket::SSL` for HTTPS and, except on Windows, `Net::DNS::Native`.
 
+Why 9.56: it is the Mojolicious security release of December 2026. Among other things, it fixes paths such as `/%61dmin` and static files such as `//admin/secret.txt` getting past access checks, partial routes matching in the middle of a path segment, and clients adding values to `X-Forwarded-For` in chunked trailing headers. Country rules and the visitor's address depend on these.
+
 ## Install
 
 ```bash
@@ -91,6 +93,9 @@ What a rule covers:
 - An app-wide rule runs before static files, routes, unknown paths, mounted applications and WebSocket handshakes. A response made by an `around_dispatch` hook registered before the plugin, or by a proxy or web server in front of the app, is not covered.
 - A route rule covers the routes under it. Mojolicious serves static files before routing, so **a route rule does not cover a file in your `public` directory**: use an app-wide rule for those. A route defined earlier that answers the same path is not covered either.
 - A refused WebSocket gets the status and is not upgraded.
+- A mounted application that loads the plugin uses the outer application's answer when there is one (its own `client_ip` and `skip` are then not used). When the outer lookup was skipped or failed, it looks the visitor up itself.
+
+**Load the plugin before your own `around_dispatch` hooks.** A lookup doesn't block, so in a hook registered before the plugin, `$next->()` returns before the action has run for a new visitor, and after it for one already cached. Hooks registered after the plugin run after the lookup, the same way every time.
 
 A refusal is marked `Cache-Control: private, no-store`. If a CDN or page cache answers without running your app, your rules don't run, so don't let it cache the pages you guard.
 
@@ -134,7 +139,7 @@ The guide to [a visitor's real IP address](https://www.ipwho.org/guides/get-visi
 
 ## Lookups and caching
 
-Lookups don't block the event loop: other requests are handled while one waits. Without `Net::DNS::Native` (Windows), finding the address of `api.ipwho.org` does block, and after a timeout no new lookups are made for 5 seconds. Under PSGI or CGI there is no event loop, so the worker waits for the lookup, up to `timeout`.
+Lookups don't block the event loop: other requests are handled while one waits. Without `Net::DNS::Native` (Windows), finding the address of `api.ipwho.org` does block, and after a timeout no new lookups are made for 5 seconds. Under PSGI or CGI there is no event loop, so the worker waits for the lookup, up to `timeout`; through an HTTPS proxy there, the limit applies to the proxy's `CONNECT` and to the request separately.
 
 Each new visitor address uses one lookup (IPv6 addresses in the same /64 share one). The answer is kept in memory for 24 hours, and requests that arrive together share one lookup. A restart empties the cache, and each process keeps its own. Bots have IP addresses too, so count their traffic when you choose a plan.
 
