@@ -1,0 +1,13 @@
+CONTRIBUTING.md
+example/app.pl
+lib/Mojolicious/Plugin/IPWho.pm
+lib/Mojolicious/Plugin/IPWho/Address.pm
+LICENSE
+Makefile.PL
+MANIFEST			This list of files
+MANIFEST.SKIP
+README.md
+t/lib/TestIPWho.pm
+t/lookup.t
+t/reply-91.0.0.1.json
+t/rules.t

@@ -1,0 +1,70 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - perl: '5.26'
+            mojolicious: '@9.56'    # the oldest version the plugin accepts
+          - perl: '5.42'
+            mojolicious: ''         # the current release
+    container: perl:${{ matrix.perl }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: local
+          key: perl-${{ matrix.perl }}-mojo${{ matrix.mojolicious }}-${{ hashFiles('Makefile.PL') }}
+      - name: Install dependencies
+        run: |
+          cpanm --notest -L local "Mojolicious${{ matrix.mojolicious }}"
+          cpanm --notest -L local --installdeps .
+          perl -Ilocal/lib/perl5 -MMojolicious -MMojo::IOLoop::Client -MMojo::IOLoop::TLS -e '
+            print "Perl $^V, Mojolicious $Mojolicious::VERSION\n";
+            die "no HTTPS\n" unless Mojo::IOLoop::TLS->can_tls;
+            die "no Net::DNS::Native\n" unless Mojo::IOLoop::Client->can_nnr;'
+      # Real Mojolicious applications against a stand-in API. No API key, no
+      # calls to ipwho.org.
+      - name: Test
+        env:
+          PERL5LIB: ${{ github.workspace }}/local/lib/perl5
+        run: |
+          prove -l t/
+          MOJO_NO_NNR=1 prove -l t/
+          podchecker lib/Mojolicious/Plugin/IPWho.pm
+      - name: Build the archive, install it and run the example, as a user would
+        env:
+          PERL5LIB: ${{ github.workspace }}/local/lib/perl5
+          IPWHO_API_KEY: ci-placeholder
+        run: |
+          perl Makefile.PL
+          make distcheck 2>&1 | tee "$RUNNER_TEMP/distcheck.log"
+          if grep -E 'Not in MANIFEST|No such file' "$RUNNER_TEMP/distcheck.log"; then exit 1; fi
+          make disttest
+          make dist
+          # The dependencies above, so the oldest Mojolicious stays the oldest.
+          cp -a local "$RUNNER_TEMP/user"
+          cpanm -L "$RUNNER_TEMP/user" ./Mojolicious-Plugin-IPWho-*.tar.gz
+          cp example/app.pl "$RUNNER_TEMP/app.pl"
+          cd "$RUNNER_TEMP"
+          export PERL5LIB="$RUNNER_TEMP/user/lib/perl5:$PERL5LIB"
+          perl app.pl daemon -l http://127.0.0.1:8000 &
+          app=$!
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/ | tee home.json
+          # Requests from this machine are private, so nothing is sent to the API.
+          grep -q no_public_ip home.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/anz)" = 403
+          curl -fsS http://127.0.0.1:8000/shop | grep -q 'Shop open'
+          kill "$app"

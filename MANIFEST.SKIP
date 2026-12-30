@@ -1,0 +1,6 @@
+#!include_default
+^\.git/
+^\.github/
+^\.gitignore$
+^local/
+^Mojolicious-Plugin-IPWho-
